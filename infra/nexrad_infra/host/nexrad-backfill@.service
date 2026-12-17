@@ -1,0 +1,13 @@
+[Unit]
+Description=NEXRAD backfill %i (args in /etc/nexrad/backfill/%i)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+ExecStart=/bin/sh -c 'exec /opt/nexrad/run-worker.sh backfill-%i backfill $(cat /etc/nexrad/backfill/%i)'
+ExecStop=/usr/bin/docker stop -t 60 backfill-%i
+Restart=on-failure
+RestartSec=120
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart nexrad-live if its heartbeat is stale
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/nexrad/watchdog.sh

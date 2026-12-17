@@ -1,0 +1,13 @@
+[Unit]
+Description=NEXRAD bird migration live loop
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+ExecStart=/opt/nexrad/run-worker.sh live live
+ExecStop=/usr/bin/docker stop -t 60 live
+Restart=always
+RestartSec=60
+
+[Install]
+WantedBy=multi-user.target
