@@ -33,6 +33,9 @@ class NexradStack(Stack):
         if not alert_email:
             raise ValueError("pass -c alert_email=<address>")
         github_repo = ctx("github_repo") or "dell400/nexradLive"
+        # GitHub's immutable OIDC subject carries numeric IDs: repo:<owner>@<owner_id>/<repo>@<repo_id>
+        # (`gh api repos/<owner>/<repo>/actions/oidc/customization/sub` shows the prefix in use).
+        github_repo_ids = ctx("github_repo_ids") or "dell400@329626657/nexradLive@1470351635"
 
         # ---- storage -------------------------------------------------------
         bucket = s3.Bucket(self, "Data", block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
@@ -129,7 +132,8 @@ class NexradStack(Stack):
         gh_role = iam.Role(self, "GithubRole", assumed_by=iam.WebIdentityPrincipal(
             oidc.oidc_provider_arn, conditions={"StringEquals": {
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-                "token.actions.githubusercontent.com:sub": f"repo:{github_repo}:ref:refs/heads/main"}}))
+                "token.actions.githubusercontent.com:sub": [f"repo:{github_repo}:ref:refs/heads/main",
+                                                            f"repo:{github_repo_ids}:ref:refs/heads/main"]}}))
         repo.grant_pull_push(gh_role)
         gh_role.add_to_policy(iam.PolicyStatement(
             actions=["ssm:SendCommand"], resources=[self.format_arn(service="ec2", resource="instance", resource_name="*")],
