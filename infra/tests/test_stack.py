@@ -78,7 +78,11 @@ def test_no_ingress(t):
 
 
 def test_github_trust_main_only(t):
-    assert "repo:dell400/nexradLive:ref:refs/heads/main" in json.dumps(t.find_resources("AWS::IAM::Role"))
+    roles = json.dumps(t.find_resources("AWS::IAM::Role"))
+    assert "repo:dell400/nexradLive:ref:refs/heads/main" in roles
+    # GitHub's immutable subject format (this repo uses it): owner and repo carry their numeric IDs
+    assert "repo:dell400@329626657/nexradLive@1470351635:ref:refs/heads/main" in roles
+    assert "refs/heads/*" not in roles and ":*" not in roles
 
 
 def test_peregrine_read_is_prefix_limited(t):
