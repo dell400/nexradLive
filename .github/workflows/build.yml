@@ -30,18 +30,18 @@ jobs:
           docker run --rm nexrad-worker:ci selftest "$SCAN"
 
       - name: AWS credentials (OIDC)
-        if: vars.AWS_ROLE_ARN != ''
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: ECR login
-        if: vars.AWS_ROLE_ARN != ''
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Push
-        if: vars.AWS_ROLE_ARN != ''
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
         run: |
           for tag in "${{ github.sha }}" latest; do
             docker tag nexrad-worker:ci "${{ vars.ECR_REPOSITORY_URI }}:$tag"
