@@ -83,3 +83,33 @@ def fixture_runner(scan_path, timeout_s=180):
 def raising_runner(scan_path, timeout_s=180):
     from nexrad_worker.vol2bird import Vol2BirdError
     raise Vol2BirdError("bad scan")
+
+
+def night_keys(st, night_date, n, step_min=10):
+    """n public-bucket keys for scans inside the station's night, starting 5 min after sunset."""
+    from datetime import timedelta
+
+    from nexrad_worker.timeutil import night_window
+    start, _ = night_window(st, night_date)
+    out = []
+    for i in range(n):
+        t = start + timedelta(minutes=5 + step_min * i)
+        out.append(f"{t:%Y/%m/%d}/{st.id}/{st.id}{t:%Y%m%d_%H%M%S}_V06")
+    return out
+
+
+def night_mid(st, night_date):
+    from nexrad_worker.timeutil import night_window
+    s, e = night_window(st, night_date)
+    return s + (e - s) / 2
+
+
+@pytest.fixture
+def live_env(env):
+    import boto3
+
+    from nexrad_worker.context import Context
+    env.ctx = Context(public=env.public, store=env.store, stations=[KOKX], scratch=env.tmp,
+                      cw=boto3.client("cloudwatch", region_name="us-east-1"),
+                      heartbeat_path=env.root / "state" / "heartbeat", runner=fixture_runner)
+    return env
