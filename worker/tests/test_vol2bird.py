@@ -30,3 +30,17 @@ def test_timeout_kills_child_processes_promptly(tmp_path, monkeypatch):
     with pytest.raises(Vol2BirdTimeout):
         run_vol2bird(tmp_path / "x", timeout_s=1)
     assert time.monotonic() - t0 < 5
+
+
+def test_single_thread_libtorch_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, 'echo "omp=$OMP_NUM_THREADS mkl=$MKL_NUM_THREADS" >&2; exit 1')))
+    with pytest.raises(Vol2BirdError, match="omp=1 mkl=1"):
+        run_vol2bird(tmp_path / "x")
+
+
+def test_thread_count_can_be_overridden(tmp_path, monkeypatch):
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, 'echo "omp=$OMP_NUM_THREADS" >&2; exit 1')))
+    with pytest.raises(Vol2BirdError, match="omp=4"):
+        run_vol2bird(tmp_path / "x")
