@@ -49,8 +49,7 @@ def _process_night(ctx: Context, st: Station, nd: date, workers: int) -> dict:
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(one, pending))
     processed = sum(r is not None for r in results)
-    if processed:
-        write_night(ctx.store, st, nd, load_night(ctx.store, st, nd))
+    write_night(ctx.store, st, nd, load_night(ctx.store, st, nd))  # every night gets a row, even with no scans
     return {"processed": processed, "failed": len(pending) - processed, "skipped": len(refs) - len(pending)}
 
 
@@ -63,7 +62,7 @@ def run_backfill(ctx: Context, start: date, end: date, station_ids: list[str] | 
         totals["station_nights"] += 1
         for k in ("processed", "failed", "skipped"):
             totals[k] += r[k]
-        beat(ctx, {"BackfillScansProcessed": r["processed"], "BackfillScansFailed": r["failed"]})
+        beat(ctx, {"BackfillScansProcessed": r["processed"], "BackfillScansFailed": r["failed"]}, service="backfill")
         log.info("backfill %s %s: %s", st.id, nd, r)
     return totals
 

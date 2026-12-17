@@ -21,6 +21,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     live = sub.add_parser("live", help="always-on 5-minute loop")
     live.add_argument("--ignore-season", action="store_true")
     live.add_argument("--workers", type=int, default=3)
+    live.add_argument("--stations", type=_stations, default=None, help="limit to these stations (testing)")
 
     bf = sub.add_parser("backfill", help="process a date range of nights")
     bf.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
@@ -69,7 +70,11 @@ def main(argv: list[str] | None = None) -> int:
     from .context import make_context
     ctx = make_context()
     if a.cmd == "live":
+        from dataclasses import replace
+
         from .live import LiveLoop
+        if a.stations:
+            ctx = replace(ctx, stations=[s for s in ctx.stations if s.id in a.stations])
         LiveLoop(ctx, workers=a.workers, ignore_season=a.ignore_season).run_forever()
     elif a.cmd == "backfill":
         from .backfill import run_backfill

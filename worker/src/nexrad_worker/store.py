@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 
 import pandas as pd
@@ -108,7 +109,8 @@ class Store:
         return {o["Key"]: o["ETag"] for o in self._list(f"{self.version}/nightly/")}
 
     def read_nightly(self, keys: list[str]) -> pd.DataFrame:
-        frames = [pd.read_parquet(io.BytesIO(self._get(k))) for k in keys]
+        with ThreadPoolExecutor(32) as pool:  # first export after a restart reads every nightly file
+            frames = list(pool.map(lambda k: pd.read_parquet(io.BytesIO(self._get(k))), keys))
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
     def put_export(self, df: pd.DataFrame) -> None:

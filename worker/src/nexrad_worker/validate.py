@@ -123,7 +123,7 @@ def run(ours: pd.DataFrame, theirs: pd.DataFrame, out_dir: Path) -> dict:
 def main(args) -> int:
     from .context import make_context
 
-    ctx = make_context()
+    ctx = make_context(create_scratch=False)  # validate only reads; it runs on a laptop
     wanted = {ctx.store.nightly_key(s, d) for s in VALIDATION_STATIONS for d in VALIDATION_NIGHTS}
     keys = sorted(set(ctx.store.nightly_etags()) & wanted)
     ours = ctx.store.read_nightly(keys)

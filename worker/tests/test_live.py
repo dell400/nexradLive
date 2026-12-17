@@ -25,7 +25,8 @@ def test_cycle_processes_new_scans_once(live_env):
     loop = LiveLoop(live_env.ctx)
     assert loop.cycle(NOW).processed == 3
     assert loop.cycle(NOW + timedelta(minutes=5)).processed == 0
-    assert _export(live_env).shape[0] == 1
+    out = _export(live_env)
+    assert (out["date"] == str(ND)).sum() == 1                       # Sep 30 is in the lookback too: own row
     assert live_env.ctx.heartbeat_path.exists()
 
 
@@ -86,7 +87,7 @@ def test_metrics_reach_cloudwatch(live_env):
     loop.cycle(NOW)
     names = {m["MetricName"] for m in live_env.ctx.cw.list_metrics(Namespace="Nexrad")["Metrics"]}
     assert {"Heartbeat", "ScansProcessed", "ScansFailed", "Stalled", "ExportRows"} <= names
-    assert loop.last_metrics["ExportRows"] == 1
+    assert loop.last_metrics["ExportRows"] == 2                     # tonight + last night (no scans)
 
 
 def test_run_forever_survives_a_failing_cycle(live_env):

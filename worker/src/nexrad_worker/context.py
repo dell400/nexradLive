@@ -26,11 +26,14 @@ class Context:
     runner: Callable = field(default=run_vol2bird)
 
 
-def make_context(version: str = "v=1") -> Context:
+def make_context(version: str | None = None, create_scratch: bool = True) -> Context:
+    """NEXRAD_VERSION isolates test runs (e.g. v=test) from the real v=1 outputs."""
     bucket = os.environ["NEXRAD_BUCKET"]
+    version = version or os.environ.get("NEXRAD_VERSION", "v=1")
     ours = boto3.client("s3", region_name="us-east-1")
     scratch = Path(os.environ.get("SCRATCH_DIR", "/scratch"))
-    scratch.mkdir(parents=True, exist_ok=True)
+    if create_scratch:
+        scratch.mkdir(parents=True, exist_ok=True)
     return Context(
         public=public_s3(),
         store=Store(ours, bucket, version=version),

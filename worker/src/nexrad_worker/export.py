@@ -22,7 +22,7 @@ class ExportTooLarge(RuntimeError):
 def to_peregrine(nightly_df: pd.DataFrame) -> pd.DataFrame:
     if len(nightly_df) > ROW_ALARM:
         raise ExportTooLarge(f"{len(nightly_df)} rows > {ROW_ALARM}; switch the export to a rolling window")
-    df = nightly_df[PEREGRINE_COLUMNS].copy()
+    df = nightly_df.loc[nightly_df["season"].notna(), PEREGRINE_COLUMNS].copy()  # --ignore-season test nights
     df["date"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
     num = [c for c in PEREGRINE_COLUMNS if c not in ("station", "date", "season")]
     df[num] = df[num].astype(float).round(4)
@@ -36,6 +36,10 @@ class Exporter:
         self.store = store
         self._etags: dict[str, str] = {}
         self._rows: dict[str, dict] = {}
+
+    @property
+    def row_count(self) -> int:
+        return len(self._rows)
 
     def refresh(self) -> int:
         current = self.store.nightly_etags()
