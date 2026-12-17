@@ -103,6 +103,10 @@ class Store:
         return [(o["Key"], o["LastModified"]) for o in objs
                 if modified_after is None or o["LastModified"] > modified_after]
 
+    def nightly_etags(self) -> dict[str, str]:
+        """Every nightly key with its ETag, so the exporter can see changes without a timestamp race."""
+        return {o["Key"]: o["ETag"] for o in self._list(f"{self.version}/nightly/")}
+
     def read_nightly(self, keys: list[str]) -> pd.DataFrame:
         frames = [pd.read_parquet(io.BytesIO(self._get(k))) for k in keys]
         return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
