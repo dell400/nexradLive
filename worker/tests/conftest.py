@@ -51,3 +51,35 @@ def write_exe(tmp_path, body: str):
     p.write_text(f"#!/bin/sh\n{body}\n")
     p.chmod(0o755)
     return p
+
+
+OUR_BUCKET = "nexrad-test-bucket"
+
+
+@pytest.fixture
+def env(aws_env, tmp_path):
+    """moto S3 with the public bucket and our bucket, plus a Store and a scratch dir."""
+    import types
+
+    import boto3
+    from moto import mock_aws
+
+    from nexrad_worker.store import Store
+
+    with mock_aws():
+        s3 = boto3.client("s3", region_name="us-east-1")
+        s3.create_bucket(Bucket="unidata-nexrad-level2")
+        s3.create_bucket(Bucket=OUR_BUCKET)
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        yield types.SimpleNamespace(s3=s3, public=s3, store=Store(s3, OUR_BUCKET), tmp=scratch, root=tmp_path)
+
+
+def fixture_runner(scan_path, timeout_s=180):
+    import pandas as pd
+    return pd.read_csv(FIXTURES / "kokx_profile.csv")
+
+
+def raising_runner(scan_path, timeout_s=180):
+    from nexrad_worker.vol2bird import Vol2BirdError
+    raise Vol2BirdError("bad scan")
