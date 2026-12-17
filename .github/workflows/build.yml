@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     paths: ["worker/**", ".github/workflows/build.yml"]
+  pull_request:          # build + smoke test only: push needs AWS variables, restart needs main
+    paths: ["worker/**", ".github/workflows/build.yml"]
   workflow_dispatch:
 
 permissions:

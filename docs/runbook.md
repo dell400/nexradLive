@@ -39,13 +39,7 @@ git push origin "$(git rev-list --max-parents=0 HEAD)":refs/heads/main
 gh pr create --base main --head v1 --title "v1 pipeline" --fill
 ```
 
-Expected: the `ci` workflow passes on the PR (worker and infra jobs). Then run the image build once on the branch to prove the Dockerfile:
-
-```bash
-gh workflow run build.yml --ref v1 && gh run watch
-```
-
-Expected: "Smoke test" prints `{"rows": 25, ...}`. The push steps are skipped because the GitHub variables aren't set yet.
+Expected: the `ci` workflow passes on the PR (worker and infra jobs), and so does `build`, which builds the image and smoke-tests it. "Smoke test" prints `{"rows": 25, ...}`. The push and restart steps are skipped because the GitHub variables aren't set yet.
 
 ## 3. Deploy the stack
 
