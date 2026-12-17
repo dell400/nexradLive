@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nexrad-worker"
+version = "1.0.0"
+description = "NEXRAD Level II -> vol2bird+MistNet -> nightly bird migration tables"
+requires-python = ">=3.12"
+dependencies = [
+  "boto3>=1.35",
+  "pandas>=2.2",
+  "pyarrow>=17",
+  "astral>=3.2,<4",
+  "numpy>=1.26",
+  "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "moto[s3,cloudwatch]>=5"]
+
+[project.scripts]
+worker = "nexrad_worker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nexrad_worker = ["data/*.csv", "r/*.R"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["needs_r: needs R + vol2birdR + MistNet installed (spike/ on Dale's Mac, or the Docker image)"]

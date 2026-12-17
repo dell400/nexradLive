@@ -1,0 +1,67 @@
+name: build
+on:
+  push:
+    branches: [main]
+    paths: ["worker/**", ".github/workflows/build.yml"]
+  pull_request:          # build + smoke test only: push needs AWS variables, restart needs main
+    paths: ["worker/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SCAN: 2025/10/01/KOKX/KOKX20251001_030416_V06
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        run: docker buildx build --platform linux/amd64 --load -t nexrad-worker:ci worker
+
+      - name: Smoke test (vol2bird + MistNet on a real scan)
+        run: |
+          docker image ls nexrad-worker:ci
+          docker run --rm nexrad-worker:ci selftest "$SCAN"
+
+      - name: AWS credentials (OIDC)
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: ECR login
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Push
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'   # the AWS role trusts main only
+        run: |
+          for tag in "${{ github.sha }}" latest; do
+            docker tag nexrad-worker:ci "${{ vars.ECR_REPOSITORY_URI }}:$tag"
+            docker push "${{ vars.ECR_REPOSITORY_URI }}:$tag"
+          done
+
+      - name: Restart the worker on the server
+        if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'
+        run: |
+          iid=$(aws ec2 describe-instances \
+                --filters Name=tag:Name,Values=nexrad-worker Name=instance-state-name,Values=running \
+                --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -z "$iid" ]; then
+            echo "No running worker (off-season?). The next instance pulls :latest when it starts."
+            exit 0
+          fi
+          id=$(aws ssm send-command --instance-ids "$iid" \
+                --document-name AWS-RunShellScript \
+                --parameters 'commands=["systemctl restart nexrad-live"]' \
+                --query Command.CommandId --output text)
+          aws ssm wait command-executed --command-id "$id" --instance-id "$iid"
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$iid" \
+                --query Status --output text | grep -qx Success

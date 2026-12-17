@@ -1,0 +1,11 @@
+[Unit]
+Description=NEXRAD backfill %i (started by nexrad-jobs from s3://<bucket>/jobs/backfill/%i)
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+ExecStart=/bin/sh -c 'exec /opt/nexrad/run-worker.sh backfill-%i backfill $(cat /etc/nexrad/backfill/%i)'
+ExecStop=/usr/bin/docker stop -t 60 backfill-%i
+ExecStopPost=/bin/sh /opt/nexrad/job-done.sh %i
+Restart=on-failure
+RestartSec=120
