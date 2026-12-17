@@ -31,3 +31,23 @@ def public_bucket(aws_env):
 def put(s3, keys, bucket="unidata-nexrad-level2", body=b""):
     for k in keys:
         s3.put_object(Bucket=bucket, Key=k, Body=body)
+
+
+REPO = __import__("pathlib").Path(__file__).resolve().parents[2]
+SPIKE = REPO / "spike"
+FIXTURES = __import__("pathlib").Path(__file__).resolve().parent / "fixtures"
+
+
+@pytest.fixture
+def spike_r_env(monkeypatch):
+    if not (SPIKE / "rlib").exists():
+        pytest.skip("spike R library not present")
+    monkeypatch.setenv("R_LIBS", str(SPIKE / "rlib"))
+    monkeypatch.setenv("MISTNET_HOME", str(SPIKE / "mistnet"))
+
+
+def write_exe(tmp_path, body: str):
+    p = tmp_path / "fake_rscript"
+    p.write_text(f"#!/bin/sh\n{body}\n")
+    p.chmod(0o755)
+    return p
