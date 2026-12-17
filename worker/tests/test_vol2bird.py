@@ -44,3 +44,31 @@ def test_thread_count_can_be_overridden(tmp_path, monkeypatch):
     monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, 'echo "omp=$OMP_NUM_THREADS" >&2; exit 1')))
     with pytest.raises(Vol2BirdError, match="omp=4"):
         run_vol2bird(tmp_path / "x")
+
+
+def test_header_only_csv_is_a_vol2bird_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, ': > "$3"')))   # $3 = out.csv; writes an empty file
+    with pytest.raises(Vol2BirdError, match="unreadable"):
+        run_vol2bird(tmp_path / "x")
+
+
+def test_signal_kill_is_not_a_strike(tmp_path, monkeypatch):
+    from nexrad_worker.vol2bird import Vol2BirdKilled
+    monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, "kill -9 $$")))
+    with pytest.raises(Vol2BirdKilled) as e:
+        run_vol2bird(tmp_path / "x")
+    assert not isinstance(e.value, Vol2BirdError)
+
+
+def test_slot_cap_serializes_processes(tmp_path, monkeypatch):
+    import threading
+    import time
+    out = tmp_path / "out"
+    monkeypatch.setenv("VOL2BIRD_SLOT_DIR", str(tmp_path / "slots"))
+    monkeypatch.setenv("VOL2BIRD_SLOTS", "1")
+    monkeypatch.setenv("RSCRIPT", str(write_exe(tmp_path, f'sleep 1; echo "height" > "$3"; echo x >> {out}')))
+    t0 = time.monotonic()
+    ts = [threading.Thread(target=run_vol2bird, args=(tmp_path / "x",)) for _ in range(2)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert time.monotonic() - t0 >= 1.9 and out.read_text().count("x") == 2
