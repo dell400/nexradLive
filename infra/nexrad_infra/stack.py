@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack
+from aws_cdk import CfnOutput, Duration, RemovalPolicy, Stack, Tags
+from aws_cdk import aws_autoscaling as autoscaling
 from aws_cdk import aws_cloudwatch as cw
 from aws_cdk import aws_cloudwatch_actions as cw_actions
 from aws_cdk import aws_ec2 as ec2
@@ -18,7 +19,9 @@ from constructs import Construct
 
 HOST_DIR = Path(__file__).resolve().parent / "host"
 EXPORT_PREFIX = "v=1/exports/peregrine/"
-INSTANCE_TYPE = "m7i.xlarge"
+INSTANCE_TYPES = ["m7i.xlarge", "m6i.xlarge", "m7a.xlarge"]  # 4 vCPU / 16 GiB x86; spot picks the cheapest
+HOST_SUFFIXES = (".service", ".timer", ".sh")
+NAME_TAG = "nexrad-worker"
 TZ = "America/New_York"
 
 
@@ -55,33 +58,39 @@ class NexradStack(Stack):
 
         lt = ec2.LaunchTemplate(
             self, "Lt",
-            instance_type=ec2.InstanceType(INSTANCE_TYPE),
+            instance_type=ec2.InstanceType(INSTANCE_TYPES[0]),
             machine_image=ec2.MachineImage.latest_amazon_linux2023(cpu_type=ec2.AmazonLinuxCpuType.X86_64),
             role=role,
             security_group=sg,
             user_data=self._user_data(bucket.bucket_name, repo.repository_uri),
             block_devices=[ec2.BlockDevice(device_name="/dev/xvda", volume=ec2.BlockDeviceVolume.ebs(
                 50, volume_type=ec2.EbsDeviceVolumeType.GP3, encrypted=True))],
-            spot_options=ec2.LaunchTemplateSpotOptions(
-                request_type=ec2.SpotRequestType.PERSISTENT,
-                interruption_behavior=ec2.SpotInstanceInterruption.STOP),
             require_imdsv2=True,
+            http_put_response_hop_limit=2,  # containers on the docker bridge need the extra hop for IMDSv2
         )
-        instance = ec2.CfnInstance(
-            self, "Instance",
-            launch_template=ec2.CfnInstance.LaunchTemplateSpecificationProperty(
-                launch_template_id=lt.launch_template_id, version=lt.latest_version_number),
-            subnet_id=vpc.public_subnets[0].subnet_id,
-            tags=[{"key": "Name", "value": "nexrad-worker"}],
+        # One spot instance, owned by an ASG: an interruption or a launch-template change replaces the
+        # instance cleanly (no orphaned persistent spot requests). All state that matters is in S3.
+        asg = autoscaling.AutoScalingGroup(
+            self, "Asg", vpc=vpc, vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC),
+            min_capacity=1, max_capacity=1,
+            mixed_instances_policy=autoscaling.MixedInstancesPolicy(
+                launch_template=lt,
+                launch_template_overrides=[autoscaling.LaunchTemplateOverrides(instance_type=ec2.InstanceType(t))
+                                           for t in INSTANCE_TYPES],
+                instances_distribution=autoscaling.InstancesDistribution(
+                    on_demand_base_capacity=0, on_demand_percentage_above_base_capacity=0,
+                    spot_allocation_strategy=autoscaling.SpotAllocationStrategy.PRICE_CAPACITY_OPTIMIZED)),
+            update_policy=autoscaling.UpdatePolicy.rolling_update(max_batch_size=1, min_instances_in_service=0),
         )
-        instance_arn = self.format_arn(service="ec2", resource="instance", resource_name=instance.ref)
+        Tags.of(asg).add("Name", NAME_TAG)
 
         # ---- alerts --------------------------------------------------------
         topic = sns.Topic(self, "Alerts", display_name="NEXRAD pipeline alerts")
         topic.add_subscription(subs.EmailSubscription(alert_email))
 
         def metric(name: str, stat: str, minutes: int) -> cw.Metric:
-            return cw.Metric(namespace="Nexrad", metric_name=name, statistic=stat, period=Duration.minutes(minutes))
+            return cw.Metric(namespace="Nexrad", metric_name=name, statistic=stat, period=Duration.minutes(minutes),
+                             dimensions_map={"Service": "live"})  # a backfill's beats must not mask a dead live loop
 
         alarms = [
             cw.Alarm(self, "HeartbeatMissing", alarm_name="nexrad-heartbeat-missing",
@@ -103,14 +112,14 @@ class NexradStack(Stack):
         for a in alarms:
             a.add_alarm_action(cw_actions.SnsAction(topic))
 
-        # ---- season schedules: stop after each season, start before the next ----
+        # ---- seasons: no server between seasons; alarms quiet while it is off ----
+        asg.scale_on_schedule("StopAfterSeason", schedule=autoscaling.Schedule.expression("0 12 16 6,11 *"),
+                              time_zone=TZ, min_capacity=0, max_capacity=0, desired_capacity=0)
+        asg.scale_on_schedule("StartBeforeSeason", schedule=autoscaling.Schedule.expression("0 12 1 3,8 *"),
+                              time_zone=TZ, min_capacity=1, max_capacity=1, desired_capacity=1)
         alarm_names = [a.alarm_name for a in alarms]
-        self._schedule("StopAfterSeason", "cron(0 12 16 6,11 ? *)", "ec2:stopInstances",
-                       {"InstanceIds": [instance.ref]}, ["ec2:StopInstances"], [instance_arn])
         self._schedule("DisableAlarmsAfterSeason", "cron(0 12 16 6,11 ? *)", "cloudwatch:disableAlarmActions",
                        {"AlarmNames": alarm_names}, ["cloudwatch:DisableAlarmActions"], [a.alarm_arn for a in alarms])
-        self._schedule("StartBeforeSeason", "cron(0 12 1 3,8 ? *)", "ec2:startInstances",
-                       {"InstanceIds": [instance.ref]}, ["ec2:StartInstances"], [instance_arn])
         self._schedule("EnableAlarmsBeforeSeason", "cron(0 13 1 3,8 ? *)", "cloudwatch:enableAlarmActions",
                        {"AlarmNames": alarm_names}, ["cloudwatch:EnableAlarmActions"], [a.alarm_arn for a in alarms])
 
@@ -122,10 +131,14 @@ class NexradStack(Stack):
                 "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
                 "token.actions.githubusercontent.com:sub": f"repo:{github_repo}:ref:refs/heads/main"}}))
         repo.grant_pull_push(gh_role)
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["ssm:SendCommand"], resources=[self.format_arn(service="ec2", resource="instance", resource_name="*")],
+            conditions={"StringEquals": {"ssm:resourceTag/Name": NAME_TAG}}))
         gh_role.add_to_policy(iam.PolicyStatement(actions=["ssm:SendCommand"], resources=[
-            instance_arn, f"arn:aws:ssm:{self.region}::document/AWS-RunShellScript"]))
-        gh_role.add_to_policy(iam.PolicyStatement(actions=["ssm:GetCommandInvocation", "ssm:ListCommandInvocations"],
-                                                  resources=["*"]))
+            f"arn:aws:ssm:{self.region}::document/AWS-RunShellScript"]))
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ec2:DescribeInstances"],
+            resources=["*"]))
 
         # ---- Peregrine read access (export prefix only) ----------------------
         read_export = [
@@ -149,7 +162,7 @@ class NexradStack(Stack):
 
         CfnOutput(self, "BucketName", value=bucket.bucket_name)
         CfnOutput(self, "EcrRepositoryUri", value=repo.repository_uri)
-        CfnOutput(self, "InstanceId", value=instance.ref)
+        CfnOutput(self, "AutoScalingGroupName", value=asg.auto_scaling_group_name)
         CfnOutput(self, "GithubRoleArn", value=gh_role.role_arn)
         CfnOutput(self, "AlertTopicArn", value=topic.topic_arn)
         CfnOutput(self, "ExportUri", value=f"s3://{bucket.bucket_name}/{EXPORT_PREFIX}nightly.csv")
@@ -159,7 +172,7 @@ class NexradStack(Stack):
         ud.add_commands("mkdir -p /opt/nexrad",
                         f"printf 'NEXRAD_BUCKET=%s\\nECR_URI=%s\\nAWS_REGION=us-east-1\\n' '{bucket_name}' '{ecr_uri}'"
                         " > /etc/nexrad.env")
-        for f in sorted(HOST_DIR.iterdir()):
+        for f in sorted(p for p in HOST_DIR.iterdir() if p.suffix in HOST_SUFFIXES):
             ud.add_commands(f"cat > '/opt/nexrad/{f.name}' <<'NEXRAD_EOF'\n{f.read_text()}NEXRAD_EOF")
         ud.add_commands("sh /opt/nexrad/bootstrap.sh")
         return ud

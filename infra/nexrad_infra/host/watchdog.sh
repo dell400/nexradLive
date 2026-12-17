@@ -1,6 +1,6 @@
 #!/bin/sh
 # Restart the live worker if its heartbeat is older than 30 minutes (and it has been up that long).
-HEARTBEAT_FILE="${HEARTBEAT_FILE:-/var/lib/nexrad/state/heartbeat}"
+HEARTBEAT_FILE="${HEARTBEAT_FILE:-${STATE_ROOT:-/var/lib/nexrad}/state/heartbeat-live}"
 MAX_AGE_S=1800
 
 if [ -z "$SERVICE_UPTIME_S" ]; then

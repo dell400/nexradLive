@@ -1,0 +1,7 @@
+[Unit]
+Description=Start NEXRAD backfill jobs listed in S3
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/nexrad/jobs.sh

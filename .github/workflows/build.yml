@@ -49,10 +49,17 @@ jobs:
       - name: Restart the worker on the server
         if: vars.AWS_ROLE_ARN != '' && github.ref == 'refs/heads/main'
         run: |
-          id=$(aws ssm send-command --instance-ids "${{ vars.INSTANCE_ID }}" \
+          iid=$(aws ec2 describe-instances \
+                --filters Name=tag:Name,Values=nexrad-worker Name=instance-state-name,Values=running \
+                --query 'Reservations[].Instances[].InstanceId' --output text)
+          if [ -z "$iid" ]; then
+            echo "No running worker (off-season?). The next instance pulls :latest when it starts."
+            exit 0
+          fi
+          id=$(aws ssm send-command --instance-ids "$iid" \
                 --document-name AWS-RunShellScript \
                 --parameters 'commands=["systemctl restart nexrad-live"]' \
                 --query Command.CommandId --output text)
-          aws ssm wait command-executed --command-id "$id" --instance-id "${{ vars.INSTANCE_ID }}"
-          aws ssm get-command-invocation --command-id "$id" --instance-id "${{ vars.INSTANCE_ID }}" \
+          aws ssm wait command-executed --command-id "$id" --instance-id "$iid"
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$iid" \
                 --query Status --output text | grep -qx Success
