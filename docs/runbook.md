@@ -213,7 +213,7 @@ The gate queues these when validation passes. To queue them by hand, use the ops
 - `1-fall2026`: `backfill --from 2026-08-01 --to 2026-11-15`
 - `2-spring2026`: `backfill --from 2026-03-01 --to 2026-06-15`
 
-Then run `start`. Fall runs first because of the name order. For progress, run `status`: it shows the nightly rows per month and the last 2 hours of backfill log. The full log is in CloudWatch `/nexrad/worker`, stream `backfill-1-fall2026`.
+Then run `start`. Fall runs first because of the name order. A backfill job refreshes the Peregrine export every 30 minutes and when it finishes, so new nights reach Peregrine even while the live server is parked. For progress, run `status`: it shows the nightly rows per month and the last 2 hours of backfill log. The full log is in CloudWatch `/nexrad/worker`, stream `backfill-1-fall2026`.
 
 ## 10. Peregrine
 

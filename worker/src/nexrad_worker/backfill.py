@@ -57,11 +57,26 @@ def _process_night(ctx: Context, st: Station, nd: date, workers: int) -> dict:
     return {"processed": processed, "failed": len(pending) - processed, "skipped": len(refs) - len(pending)}
 
 
+EXPORT_EVERY = timedelta(minutes=30)
+
+
+def _export(export: Callable[[], object]) -> None:
+    try:
+        export()
+    except Exception:  # noqa: BLE001 - a broken export must not stop a 20-day backfill
+        log.exception("export refresh failed")
+
+
 def run_backfill(ctx: Context, start: date | None, end: date | None, station_ids: list[str] | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC), dates: list[date] | None = None) -> dict:
-    """Process every station-night from start to end, or only the given dates."""
+                 clock: Callable[[], datetime] = lambda: datetime.now(UTC), dates: list[date] | None = None,
+                 export: Callable[[], object] | None = None) -> dict:
+    """Process every station-night from start to end, or only the given dates.
+
+    export (the Peregrine export refresh) runs every EXPORT_EVERY and at the end, because the live
+    server, which normally refreshes it, is parked between seasons."""
     stations = [s for s in ctx.stations if station_ids is None or s.id in station_ids]
     totals = {"station_nights": 0, "processed": 0, "failed": 0, "skipped": 0}
+    last_export: datetime | None = None
     if dates is not None:
         work = [(st, d) for d in sorted(set(dates)) if season_of(d) for st in sorted(stations, key=lambda s: s.id)]
     else:
@@ -73,6 +88,12 @@ def run_backfill(ctx: Context, start: date | None, end: date | None, station_ids
             totals[k] += r[k]
         beat(ctx, {"BackfillScansProcessed": r["processed"], "BackfillScansFailed": r["failed"]}, service="backfill")
         log.info("backfill %s %s: %s", st.id, nd, r)
+        now = clock()
+        if export and (last_export is None or now - last_export >= EXPORT_EVERY):
+            _export(export)
+            last_export = now
+    if export:
+        _export(export)
     return totals
 
 
