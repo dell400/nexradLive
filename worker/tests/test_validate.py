@@ -75,3 +75,17 @@ def test_write_report(tmp_path):
     text = path.read_text()
     assert "PASS" in text and "0.93" in text
     assert (tmp_path / "reflectivity_scatter.png").exists()
+
+
+def test_their_direction_comes_from_their_u_and_v(tmp_path):
+    # Dark Ecology's daily `direction` column averages angles without wrapping, so northward nights
+    # are wrong there: KFWS 2025-09-20 has u=-3.237, v=6.724 (bearing 334) but direction=247.2.
+    d = tmp_path / "daily"
+    d.mkdir()
+    (d / "2025-daily.csv").write_text(
+        "station,date,period,period_length,fraction_missing,fraction_filled,reflectivity_hours,"
+        "reflectivity_hours_unfiltered,traffic,traffic_unfiltered,u,v,direction,speed,fraction_rain\n"
+        "KFWS,2025-09-20,night,11.8,0,0,2236.8,2300,1,1,-3.23709,6.72402,247.211,8.97,0.04\n"
+        "KFWS,2025-10-10,night,12.5,0,0,9943.5,10067,1,1,-1.98055,-3.64164,208.624,5.45,0.04\n")
+    out = load_darkeco_daily(tmp_path, ["KFWS"], [date(2025, 9, 20), date(2025, 10, 10)])
+    assert out["direction"].tolist() == pytest.approx([334.3, 208.5], abs=0.1)

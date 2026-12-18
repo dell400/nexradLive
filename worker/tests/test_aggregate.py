@@ -6,7 +6,7 @@ import pytest
 
 from conftest import FIXTURES, KOKX
 from nexrad_worker.aggregate import direction_deg, five_minute, nightly, summarize_scan
-from nexrad_worker.model import ScanSummary
+from nexrad_worker.model import DARKECO_SCALE, ScanSummary
 
 nan = float("nan")
 T0 = datetime(2025, 10, 1, 23, 0, tzinfo=UTC)
@@ -22,8 +22,9 @@ def summ(t, refl=10.0, u=1.0, v=0.0):
 
 def test_vertical_integration_and_density():
     s = summarize_scan(prof([(0, 100, 1, 0, 1, False, 9, 10), (200, 300, 3, 0, 3, False, 9, 10)]), T0)
-    assert s.reflectivity == pytest.approx((100 + 300) * 0.2)          # 80
-    assert s.bird_density == pytest.approx(80 / 11)
+    vir = (100 + 300) * 0.2                                              # 80 cm^2/km^2 from vol2bird
+    assert s.reflectivity == pytest.approx(vir * DARKECO_SCALE)          # on Dark Ecology's scale
+    assert s.bird_density == pytest.approx(vir * DARKECO_SCALE / 11)
     assert s.u == pytest.approx((100 * 1 + 300 * 3) / 400)             # 2.5
     assert s.mean_height == pytest.approx((100 * 100 + 300 * 300) / 400)  # 250
     assert s.rain_fraction == pytest.approx(0.1)
@@ -31,7 +32,12 @@ def test_vertical_integration_and_density():
 
 def test_gap_layers_excluded_from_velocity_but_not_reflectivity():
     s = summarize_scan(prof([(0, 100, 1, 0, 1, False, 1, 1), (200, 100, 9, 0, 9, True, 1, 1)]), T0)
-    assert s.reflectivity == pytest.approx(40) and s.u == pytest.approx(1)
+    assert s.reflectivity == pytest.approx(40 * DARKECO_SCALE) and s.u == pytest.approx(1)
+
+
+def test_darkeco_scale_is_the_measured_vol2bird_excess():
+    # vol2bird profiles integrate to about 1.35x Dark Ecology's for the same scans (docs/calibration.md)
+    assert 0.6 < DARKECO_SCALE < 0.9
 
 
 def test_all_na_profile_gives_nan_summary():

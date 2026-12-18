@@ -30,6 +30,9 @@ def load_darkeco_daily(path: Path, stations: list[str], dates: list[date]) -> pd
         frames.append(df[(df["period"] == "night") & df["station"].isin(stations)])
     out = pd.concat(frames, ignore_index=True)
     out["date"] = pd.to_datetime(out["date"]).dt.date
+    # Their `direction` column averages angles without wrapping (wrong on northward nights), so
+    # recompute it from their reflectivity-weighted u and v, the same way ours is computed.
+    out["direction"] = np.degrees(np.arctan2(out["u"], out["v"])) % 360.0
     return out[out["date"].isin(set(dates))][COLUMNS].reset_index(drop=True)
 
 
