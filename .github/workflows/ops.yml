@@ -1,0 +1,75 @@
+name: ops
+
+# Remote control for the pipeline that needs no laptop credentials: GitHub signs in to AWS with OIDC
+# (the role trusts main only). Run from the Actions tab or `gh workflow run ops.yml -f action=status`.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "status | queue (name + command) | unqueue (name) | start (backfill server)"
+        type: choice
+        options: [status, queue, unqueue, start]
+        default: status
+      name:
+        description: "job name: lowercase letters, digits, '-' (runs in name order)"
+        required: false
+      command:
+        description: "worker command for the job, e.g. backfill --from 2026-08-01 --to 2026-11-15"
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency: ops
+
+jobs:
+  ops:
+    runs-on: ubuntu-latest
+    env:
+      ACTION: ${{ inputs.action }}
+      NAME: ${{ inputs.name }}
+      COMMAND: ${{ inputs.command }}
+      BUCKET: ${{ vars.NEXRAD_BUCKET }}
+      BACKFILL_ASG: nexrad-backfill
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Run
+        run: |
+          set -eu
+          check_name() { echo "$NAME" | grep -Eq '^[a-z0-9-]+$' || { echo "bad job name: '$NAME'"; exit 1; }; }
+          case "$ACTION" in
+            queue)
+              check_name
+              [ -n "$COMMAND" ] || { echo "command is required"; exit 1; }
+              printf '%s' "$COMMAND" | aws s3 cp - "s3://$BUCKET/jobs/backfill/$NAME"
+              echo "queued $NAME: $COMMAND" ;;
+            unqueue)
+              check_name
+              aws s3 rm "s3://$BUCKET/jobs/backfill/$NAME" ;;
+            start)
+              aws autoscaling set-desired-capacity --auto-scaling-group-name "$BACKFILL_ASG" --desired-capacity 1
+              echo "backfill server starting; it picks up the queue within about 10 minutes" ;;
+          esac
+
+          echo "== servers"
+          aws autoscaling describe-auto-scaling-groups \
+            --query 'AutoScalingGroups[].[AutoScalingGroupName,DesiredCapacity,join(`,`,Instances[].[InstanceType,LifecycleState][])]' \
+            --output text
+          echo "== job queue (runs in name order)"
+          for key in $(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix jobs/backfill/ --query 'Contents[].Key' --output text); do
+            [ "$key" = None ] && break
+            echo "${key#jobs/backfill/}: $(aws s3 cp --quiet "s3://$BUCKET/$key" -)"
+          done
+          echo "== nightly rows written, by month"
+          aws s3api list-objects-v2 --bucket "$BUCKET" --prefix v=1/nightly/ --query 'Contents[].Key' --output text \
+            | tr '\t' '\n' | sed -n 's#.*/date=\([0-9]*-[0-9]*\)-.*#\1#p' | sort | uniq -c || true
+          echo "== worker log, last 2 hours (backfill progress, gate, errors)"
+          aws logs tail /nexrad/worker --since 2h --format short 2>/dev/null \
+            | grep -E "backfill |validation|NEXRAD|ERROR|Traceback|totals|station_nights" | tail -40 || true
+          echo "== latest validation report"
+          aws s3 cp --quiet "s3://$BUCKET/v=1/validation/latest/report.md" - 2>/dev/null || echo "(none yet)"

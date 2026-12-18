@@ -14,6 +14,20 @@ def _stations(s: str) -> list[str]:
     return [x.strip().upper() for x in s.split(",") if x.strip()]
 
 
+def _dates(s: str) -> list[date]:
+    return [date.fromisoformat(x.strip()) for x in s.split(",") if x.strip()]
+
+
+def _backfill_job(s: str) -> tuple[str, str]:
+    """NAME:FROM:TO -> (NAME, "backfill --from FROM --to TO"); no spaces, so it survives a job file."""
+    try:
+        name, start, end = s.split(":")
+        date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected NAME:YYYY-MM-DD:YYYY-MM-DD") from None
+    return name, f"backfill --from {start} --to {end}"
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="worker")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -24,8 +38,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     live.add_argument("--stations", type=_stations, default=None, help="limit to these stations (testing)")
 
     bf = sub.add_parser("backfill", help="process a date range of nights")
-    bf.add_argument("--from", dest="start", type=date.fromisoformat, required=True)
-    bf.add_argument("--to", dest="end", type=date.fromisoformat, required=True)
+    bf.add_argument("--from", dest="start", type=date.fromisoformat)
+    bf.add_argument("--to", dest="end", type=date.fromisoformat)
+    bf.add_argument("--dates", type=_dates, default=None, help="comma-separated night dates instead of a range")
     bf.add_argument("--stations", type=_stations, default=None)
 
     b = sub.add_parser("bench", help="time one station-night on this machine")
@@ -39,7 +54,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     v = sub.add_parser("validate", help="compare nightly output with Dark Ecology")
     v.add_argument("--darkeco", type=Path, required=True)
     v.add_argument("--out", type=Path, default=Path("validation"))
-    return p.parse_args(argv)
+
+    g = sub.add_parser("gate", help="validate in S3; on PASS queue the next jobs; email the result either way")
+    g.add_argument("--darkeco-key", required=True, help="our bucket's key for Dark Ecology's <year>-daily.csv")
+    g.add_argument("--on-pass-backfill", dest="on_pass", type=_backfill_job, action="append", default=[],
+                   help="NAME:FROM:TO backfill job to queue on PASS (repeatable)")
+    a = p.parse_args(argv)
+    if a.cmd == "backfill" and a.dates is None and not (a.start and a.end):
+        p.error("backfill needs --from and --to, or --dates")
+    if a.cmd == "gate":
+        a.on_pass = dict(a.on_pass)
+    return a
 
 
 def _selftest(key: str) -> int:
@@ -66,6 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "validate":
         from .validate import main as validate_main
         return validate_main(a)
+    if a.cmd == "gate":
+        from .gate import main as gate_main
+        return gate_main(a)
 
     from .context import make_context
     ctx = make_context()
@@ -78,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         LiveLoop(ctx, workers=a.workers, ignore_season=a.ignore_season).run_forever()
     elif a.cmd == "backfill":
         from .backfill import run_backfill
-        print(json.dumps(run_backfill(ctx, a.start, a.end, a.stations)))
+        print(json.dumps(run_backfill(ctx, a.start, a.end, a.stations, dates=a.dates)))
     elif a.cmd == "bench":
         from .backfill import bench
         print(json.dumps(bench(ctx, a.station.upper(), a.night, a.workers)))

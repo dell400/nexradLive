@@ -51,14 +51,15 @@ def test_run_worker_gives_backfill_low_cpu_share():
     assert "--cpu-shares 256" in text and "awslogs" in text
 
 
-def _stubs(tmp_path: Path, **scripts: str) -> dict:
+def _stubs(tmp_path: Path, role: str = "backfill", **scripts: str) -> dict:
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     for name, body in scripts.items():
         (bindir / name).write_text(f"#!/bin/sh\n{body}\n")
         (bindir / name).chmod(0o755)
     envf = tmp_path / "nexrad.env"
-    envf.write_text("NEXRAD_BUCKET=bkt\nECR_URI=1.dkr.ecr.us-east-1.amazonaws.com/nexrad-worker\nAWS_REGION=us-east-1\n")
+    envf.write_text("NEXRAD_BUCKET=bkt\nECR_URI=1.dkr.ecr.us-east-1.amazonaws.com/nexrad-worker\nAWS_REGION=us-east-1\n"
+                    f"NEXRAD_ROLE={role}\nALERT_TOPIC_ARN=arn:topic\nBACKFILL_ASG=nexrad-backfill\n")
     return {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "NEXRAD_ENV_FILE": str(envf),
             "STATE_ROOT": str(tmp_path / "root"), "JOBS_DIR": str(tmp_path / "jobs")}
 
@@ -97,9 +98,9 @@ def _run_jobs(tmp_path: Path, running: str) -> str:
     sc.unlink(missing_ok=True)
     env = _stubs(
         tmp_path,
-        aws='case "$2" in ls) printf "2026-12-17 10:00:00 30 1-fall2026\\n2026-12-17 10:00:00 30 2-spring2026\\n'
-            '2026-12-17 10:00:00 30 Bad_Name\\n";; cp) for a; do last=$a; done; '
-            'echo "--from 2026-08-01 --to 2026-11-15" > "$last";; esac',
+        aws='case "$2" in list-objects-v2) printf "jobs/backfill/1-fall2026\\tjobs/backfill/2-spring2026\\t'
+            'jobs/backfill/Bad_Name\\n";; cp) for a; do last=$a; done; '
+            'echo "backfill --from 2026-08-01 --to 2026-11-15" > "$last";; esac',
         systemctl=f'echo "$@" >> {sc}; [ "$1" = is-active ] && [ "$3" = "nexrad-backfill@{running}" ] && exit 0; '
                   '[ "$1" = is-active ] && exit 3; exit 0')
     subprocess.run(["sh", str(HOST / "jobs.sh")], env=env, check=True)
@@ -112,17 +113,60 @@ def _started(calls: str) -> list[str]:
 
 def test_jobs_runs_one_backfill_at_a_time_in_name_order(tmp_path):
     assert _started(_run_jobs(tmp_path, running="none")) == ["nexrad-backfill@1-fall2026"]
-    assert (tmp_path / "jobs" / "1-fall2026").read_text().startswith("--from 2026-08-01")
+    assert (tmp_path / "jobs" / "1-fall2026").read_text().startswith("backfill --from 2026-08-01")
     assert _started(_run_jobs(tmp_path, running="2-spring2026")) == []      # something already running
 
 
-def test_job_done_deletes_the_job_only_after_a_clean_exit(tmp_path):
+def _job_done(tmp_path: Path, status: str) -> str:
     log = tmp_path / "aws.log"
     env = _stubs(tmp_path, aws=f'echo "$@" >> {log}')
-    subprocess.run(["sh", str(HOST / "job-done.sh"), "fall"], env={**env, "EXIT_CODE": "exited", "EXIT_STATUS": "137"},
+    subprocess.run(["sh", str(HOST / "job-done.sh"), "fall"], env={**env, "EXIT_CODE": "exited", "EXIT_STATUS": status},
                    check=True)
-    assert not log.exists()
-    subprocess.run(["sh", str(HOST / "job-done.sh"), "fall"], env={**env, "EXIT_CODE": "exited", "EXIT_STATUS": "0"},
-                   check=True)
-    assert "s3 rm s3://bkt/jobs/backfill/fall" in log.read_text()
+    out = log.read_text() if log.exists() else ""
+    log.unlink(missing_ok=True)
+    return out
+
+
+def test_job_done_deletes_the_job_and_emails_after_a_clean_exit(tmp_path):
+    calls = _job_done(tmp_path, "0")
+    assert "s3 rm s3://bkt/jobs/backfill/fall" in calls
+    assert "sns publish --topic-arn arn:topic" in calls and "fall" in calls
     assert "job-done.sh %i" in (HOST / "nexrad-backfill@.service").read_text()
+
+
+def test_job_done_emails_once_when_a_job_keeps_failing(tmp_path):
+    sent = [("sns publish" in _job_done(tmp_path, "1")) for _ in range(5)]
+    assert sent == [False, False, True, False, False]
+    assert "s3 rm" not in _job_done(tmp_path, "137")
+
+
+def test_backfill_job_file_holds_the_whole_worker_command():
+    unit = (HOST / "nexrad-backfill@.service").read_text()
+    assert "run-worker.sh backfill-%i $(cat /etc/nexrad/backfill/%i)" in unit
+
+
+def test_backfill_server_stops_itself_when_the_queue_is_empty(tmp_path):
+    log = tmp_path / "aws.log"
+    env = _stubs(tmp_path, aws=f'echo "$@" >> {log}; [ "$2" = list-objects-v2 ] && echo None; exit 0',
+                 systemctl="exit 3")
+    subprocess.run(["sh", str(HOST / "jobs.sh")], env=env, check=True)
+    calls = log.read_text()
+    assert "autoscaling set-desired-capacity --auto-scaling-group-name nexrad-backfill --desired-capacity 0" in calls
+    assert "sns publish" in calls
+
+
+def test_live_server_never_runs_jobs_or_stops_itself(tmp_path):
+    log = tmp_path / "aws.log"
+    env = _stubs(tmp_path, role="live", aws=f'echo "$@" >> {log}', systemctl="exit 3")
+    subprocess.run(["sh", str(HOST / "jobs.sh")], env=env, check=True)
+    assert not log.exists()
+    boot = (HOST / "bootstrap.sh").read_text()
+    assert "NEXRAD_ROLE" in boot and "nexrad-jobs.timer" in boot
+
+
+def test_backfill_server_stays_up_when_the_queue_cannot_be_read(tmp_path):
+    log = tmp_path / "aws.log"
+    env = _stubs(tmp_path, aws=f'echo "$@" >> {log}; [ "$2" = list-objects-v2 ] && exit 255; exit 0',
+                 systemctl="exit 3")
+    subprocess.run(["sh", str(HOST / "jobs.sh")], env=env)
+    assert "set-desired-capacity" not in log.read_text()

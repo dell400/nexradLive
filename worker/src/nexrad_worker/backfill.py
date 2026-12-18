@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +32,9 @@ def station_nights(stations: list[Station], start: date, end: date) -> list[tupl
 
 
 def backfill_workers(stations: list[Station], now: datetime) -> int:
+    """The dedicated backfill server sets BACKFILL_WORKERS (one per core); a shared server yields to live."""
+    if os.environ.get("BACKFILL_WORKERS"):
+        return int(os.environ["BACKFILL_WORKERS"])
     return 1 if any(in_season_night(st, now) for st in stations) else 4
 
 
@@ -53,11 +57,16 @@ def _process_night(ctx: Context, st: Station, nd: date, workers: int) -> dict:
     return {"processed": processed, "failed": len(pending) - processed, "skipped": len(refs) - len(pending)}
 
 
-def run_backfill(ctx: Context, start: date, end: date, station_ids: list[str] | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> dict:
+def run_backfill(ctx: Context, start: date | None, end: date | None, station_ids: list[str] | None = None,
+                 clock: Callable[[], datetime] = lambda: datetime.now(UTC), dates: list[date] | None = None) -> dict:
+    """Process every station-night from start to end, or only the given dates."""
     stations = [s for s in ctx.stations if station_ids is None or s.id in station_ids]
     totals = {"station_nights": 0, "processed": 0, "failed": 0, "skipped": 0}
-    for st, nd in station_nights(stations, start, end):
+    if dates is not None:
+        work = [(st, d) for d in sorted(set(dates)) if season_of(d) for st in sorted(stations, key=lambda s: s.id)]
+    else:
+        work = station_nights(stations, start, end)
+    for st, nd in work:
         r = _process_night(ctx, st, nd, backfill_workers(ctx.stations, clock()))
         totals["station_nights"] += 1
         for k in ("processed", "failed", "skipped"):

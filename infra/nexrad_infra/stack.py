@@ -19,7 +19,14 @@ from constructs import Construct
 
 HOST_DIR = Path(__file__).resolve().parent / "host"
 EXPORT_PREFIX = "v=1/exports/peregrine/"
-INSTANCE_TYPES = ["m7i.xlarge", "m6i.xlarge", "m7a.xlarge"]  # 4 vCPU / 16 GiB x86; spot picks the cheapest
+# 4 physical cores each (AMD 7th gen has no SMT). vol2bird is CPU-bound: an Intel xlarge is only 2 cores
+# with hyperthreading and benched at 838 scans/h with 4 workers. r7a is the same CPUs with more memory.
+INSTANCE_TYPES = ["m7a.xlarge", "r7a.xlarge"]
+# The backfill server: 16 cores for ~20 days of the 2026 backfill, at about the same total cost as 4 cores
+# for ~80 days (the work is ~7,700 core-hours either way). It turns itself off when its job queue is empty.
+BACKFILL_INSTANCE_TYPES = ["m7a.4xlarge", "r7a.4xlarge"]
+BACKFILL_ASG = "nexrad-backfill"
+BACKFILL_ENV = {"BACKFILL_WORKERS": "16", "VOL2BIRD_SLOTS": "20"}  # 20 x ~2.5 GB R processes fits 64 GiB
 HOST_SUFFIXES = (".service", ".timer", ".sh")
 NAME_TAG = "nexrad-worker"
 TZ = "America/New_York"
@@ -59,37 +66,23 @@ class NexradStack(Stack):
         role.add_to_policy(iam.PolicyStatement(actions=["cloudwatch:PutMetricData"], resources=["*"],
                                                conditions={"StringEquals": {"cloudwatch:namespace": "Nexrad"}}))
 
-        lt = ec2.LaunchTemplate(
-            self, "Lt",
-            instance_type=ec2.InstanceType(INSTANCE_TYPES[0]),
-            machine_image=ec2.MachineImage.latest_amazon_linux2023(cpu_type=ec2.AmazonLinuxCpuType.X86_64),
-            role=role,
-            security_group=sg,
-            user_data=self._user_data(bucket.bucket_name, repo.repository_uri),
-            block_devices=[ec2.BlockDevice(device_name="/dev/xvda", volume=ec2.BlockDeviceVolume.ebs(
-                50, volume_type=ec2.EbsDeviceVolumeType.GP3, encrypted=True))],
-            require_imdsv2=True,
-            http_put_response_hop_limit=2,  # containers on the docker bridge need the extra hop for IMDSv2
-        )
-        # One spot instance, owned by an ASG: an interruption or a launch-template change replaces the
-        # instance cleanly (no orphaned persistent spot requests). All state that matters is in S3.
-        asg = autoscaling.AutoScalingGroup(
-            self, "Asg", vpc=vpc, vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC),
-            min_capacity=1, max_capacity=1,
-            mixed_instances_policy=autoscaling.MixedInstancesPolicy(
-                launch_template=lt,
-                launch_template_overrides=[autoscaling.LaunchTemplateOverrides(instance_type=ec2.InstanceType(t))
-                                           for t in INSTANCE_TYPES],
-                instances_distribution=autoscaling.InstancesDistribution(
-                    on_demand_base_capacity=0, on_demand_percentage_above_base_capacity=0,
-                    spot_allocation_strategy=autoscaling.SpotAllocationStrategy.PRICE_CAPACITY_OPTIMIZED)),
-            update_policy=autoscaling.UpdatePolicy.rolling_update(max_batch_size=1, min_instances_in_service=0),
-        )
-        Tags.of(asg).add("Name", NAME_TAG)
-
-        # ---- alerts --------------------------------------------------------
+        # ---- alerts topic (the backfill server emails through it too) ------
         topic = sns.Topic(self, "Alerts", display_name="NEXRAD pipeline alerts")
         topic.add_subscription(subs.EmailSubscription(alert_email))
+        topic.grant_publish(role)
+
+        # ---- servers: one spot instance per Auto Scaling group; all state that matters is in S3 ----
+        asg = self._server("", INSTANCE_TYPES, role, sg, vpc, bucket.bucket_name, repo.repository_uri,
+                           {"NEXRAD_ROLE": "live"}, min_capacity=1)
+        Tags.of(asg).add("Name", NAME_TAG)
+        backfill = self._server("Backfill", BACKFILL_INSTANCE_TYPES, role, sg, vpc, bucket.bucket_name,
+                                repo.repository_uri, {"NEXRAD_ROLE": "backfill", "ALERT_TOPIC_ARN": topic.topic_arn,
+                                                      "BACKFILL_ASG": BACKFILL_ASG, **BACKFILL_ENV},
+                                min_capacity=0, asg_name=BACKFILL_ASG)
+        Tags.of(backfill).add("Name", "nexrad-backfill")
+        backfill_arn = (f"arn:aws:autoscaling:{self.region}:{self.account}:autoScalingGroup:*:"
+                        f"autoScalingGroupName/{BACKFILL_ASG}")
+        role.add_to_policy(iam.PolicyStatement(actions=["autoscaling:SetDesiredCapacity"], resources=[backfill_arn]))
 
         def metric(name: str, stat: str, minutes: int) -> cw.Metric:
             return cw.Metric(namespace="Nexrad", metric_name=name, statistic=stat, period=Duration.minutes(minutes),
@@ -144,6 +137,21 @@ class NexradStack(Stack):
             actions=["ssm:GetCommandInvocation", "ssm:ListCommandInvocations", "ec2:DescribeInstances"],
             resources=["*"]))
 
+        # GitHub "ops" workflow: queue jobs, start the backfill server, read status (no laptop credentials needed)
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], resources=[bucket.arn_for_objects("jobs/*")]))
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["s3:GetObject"], resources=[bucket.arn_for_objects("v=1/validation/*")]))
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["s3:ListBucket"], resources=[bucket.bucket_arn],
+            conditions={"StringLike": {"s3:prefix": ["jobs/*", "v=1/validation/*", "v=1/nightly/*"]}}))
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["logs:FilterLogEvents", "logs:GetLogEvents", "logs:DescribeLogStreams"],
+            resources=[log_group.log_group_arn]))
+        gh_role.add_to_policy(iam.PolicyStatement(actions=["autoscaling:SetDesiredCapacity"], resources=[backfill_arn]))
+        gh_role.add_to_policy(iam.PolicyStatement(
+            actions=["autoscaling:DescribeAutoScalingGroups", "cloudwatch:DescribeAlarms"], resources=["*"]))
+
         # ---- Peregrine read access (export prefix only) ----------------------
         read_export = [
             iam.PolicyStatement(actions=["s3:GetObject"], resources=[bucket.arn_for_objects(EXPORT_PREFIX + "*")]),
@@ -167,15 +175,47 @@ class NexradStack(Stack):
         CfnOutput(self, "BucketName", value=bucket.bucket_name)
         CfnOutput(self, "EcrRepositoryUri", value=repo.repository_uri)
         CfnOutput(self, "AutoScalingGroupName", value=asg.auto_scaling_group_name)
+        CfnOutput(self, "BackfillAutoScalingGroupName", value=backfill.auto_scaling_group_name)
         CfnOutput(self, "GithubRoleArn", value=gh_role.role_arn)
         CfnOutput(self, "AlertTopicArn", value=topic.topic_arn)
         CfnOutput(self, "ExportUri", value=f"s3://{bucket.bucket_name}/{EXPORT_PREFIX}nightly.csv")
 
-    def _user_data(self, bucket_name: str, ecr_uri: str) -> ec2.UserData:
+    def _server(self, prefix: str, types: list[str], role: iam.Role, sg: ec2.SecurityGroup, vpc: ec2.IVpc,
+                bucket_name: str, ecr_uri: str, env: dict[str, str], min_capacity: int,
+                asg_name: str | None = None) -> autoscaling.AutoScalingGroup:
+        lt = ec2.LaunchTemplate(
+            self, f"{prefix}Lt",
+            instance_type=ec2.InstanceType(types[0]),
+            machine_image=ec2.MachineImage.latest_amazon_linux2023(cpu_type=ec2.AmazonLinuxCpuType.X86_64),
+            role=role,
+            security_group=sg,
+            user_data=self._user_data(bucket_name, ecr_uri, env),
+            block_devices=[ec2.BlockDevice(device_name="/dev/xvda", volume=ec2.BlockDeviceVolume.ebs(
+                50, volume_type=ec2.EbsDeviceVolumeType.GP3, encrypted=True))],
+            require_imdsv2=True,
+            http_put_response_hop_limit=2,  # containers on the docker bridge need the extra hop for IMDSv2
+        )
+        # An interruption or a launch-template change replaces the instance cleanly (no orphaned
+        # persistent spot requests). No desired capacity: a deploy never starts or stops a server.
+        return autoscaling.AutoScalingGroup(
+            self, f"{prefix}Asg", vpc=vpc, vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC),
+            auto_scaling_group_name=asg_name, min_capacity=min_capacity, max_capacity=1,
+            mixed_instances_policy=autoscaling.MixedInstancesPolicy(
+                launch_template=lt,
+                launch_template_overrides=[autoscaling.LaunchTemplateOverrides(instance_type=ec2.InstanceType(t))
+                                           for t in types],
+                instances_distribution=autoscaling.InstancesDistribution(
+                    on_demand_base_capacity=0, on_demand_percentage_above_base_capacity=0,
+                    spot_allocation_strategy=autoscaling.SpotAllocationStrategy.PRICE_CAPACITY_OPTIMIZED)),
+            update_policy=autoscaling.UpdatePolicy.rolling_update(max_batch_size=1, min_instances_in_service=0),
+        )
+
+    def _user_data(self, bucket_name: str, ecr_uri: str, env: dict[str, str]) -> ec2.UserData:
         ud = ec2.UserData.for_linux()
+        lines = {"NEXRAD_BUCKET": bucket_name, "ECR_URI": ecr_uri, "AWS_REGION": "us-east-1", **env}
         ud.add_commands("mkdir -p /opt/nexrad",
-                        f"printf 'NEXRAD_BUCKET=%s\\nECR_URI=%s\\nAWS_REGION=us-east-1\\n' '{bucket_name}' '{ecr_uri}'"
-                        " > /etc/nexrad.env")
+                        "cat > /etc/nexrad.env <<'NEXRAD_EOF'\n"
+                        + "".join(f"{k}={v}\n" for k, v in lines.items()) + "NEXRAD_EOF")
         for f in sorted(p for p in HOST_DIR.iterdir() if p.suffix in HOST_SUFFIXES):
             ud.add_commands(f"cat > '/opt/nexrad/{f.name}' <<'NEXRAD_EOF'\n{f.read_text()}NEXRAD_EOF")
         ud.add_commands("sh /opt/nexrad/bootstrap.sh")
