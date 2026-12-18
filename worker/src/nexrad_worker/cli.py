@@ -18,11 +18,14 @@ def _dates(s: str) -> list[date]:
     return [date.fromisoformat(x.strip()) for x in s.split(",") if x.strip()]
 
 
-def _job(s: str) -> tuple[str, str]:
-    name, sep, command = s.partition("=")
-    if not sep or not name or not command:
-        raise argparse.ArgumentTypeError("expected NAME=COMMAND")
-    return name.strip(), command.strip()
+def _backfill_job(s: str) -> tuple[str, str]:
+    """NAME:FROM:TO -> (NAME, "backfill --from FROM --to TO"); no spaces, so it survives a job file."""
+    try:
+        name, start, end = s.split(":")
+        date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected NAME:YYYY-MM-DD:YYYY-MM-DD") from None
+    return name, f"backfill --from {start} --to {end}"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -54,7 +57,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
     g = sub.add_parser("gate", help="validate in S3; on PASS queue the next jobs; email the result either way")
     g.add_argument("--darkeco-key", required=True, help="our bucket's key for Dark Ecology's <year>-daily.csv")
-    g.add_argument("--on-pass", type=_job, action="append", default=[], help="NAME=COMMAND job to queue on PASS")
+    g.add_argument("--on-pass-backfill", dest="on_pass", type=_backfill_job, action="append", default=[],
+                   help="NAME:FROM:TO backfill job to queue on PASS (repeatable)")
     a = p.parse_args(argv)
     if a.cmd == "backfill" and a.dates is None and not (a.start and a.end):
         p.error("backfill needs --from and --to, or --dates")

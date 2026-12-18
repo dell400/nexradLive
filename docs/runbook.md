@@ -163,6 +163,7 @@ One scan alone on the m7a takes about 10.4 s: about 0.2 s to download, 0.7 s for
 Backfills and the validation gate run as **jobs** on a separate **backfill server**: an `m7a.4xlarge` spot instance in the Auto Scaling group `nexrad-backfill`, which is normally at 0.
 
 - A job is a small file at `s3://$B/jobs/backfill/<name>` holding a whole `worker` command, such as `backfill --from 2026-08-01 --to 2026-11-15`.
+- The server splits the command on spaces with no quoting, so no single argument may contain a space.
 - Every 5 minutes, the backfill server starts the first queued job (in name order) if none is running. It runs one job at a time.
 - A job that finishes cleanly is deleted from the queue and you get an email. A job that keeps failing emails you once, on its 3rd failure, and keeps retrying every 2 minutes.
 - When the queue is empty, the backfill server emails you and **turns itself off** (sets its group to 0).
@@ -193,6 +194,10 @@ Validation runs as two queued jobs on the backfill server:
    - Saves the report to `s3://$B/v=1/validation/<timestamp>/` and `.../latest/`.
    - Emails the result.
    - **On PASS only**, queues `1-fall2026` and `2-spring2026`, so the 2026 backfill starts by itself.
+
+The two job commands, exactly as queued:
+- `0-val`: `backfill --stations KOKX,KBOX,KDOX,KMHX,KJAX,KLOT,KFWS,KMPX,KFTG,KMUX --dates 2025-09-10,2025-09-15,2025-09-20,2025-09-25,2025-09-30,2025-10-05,2025-10-10,2025-10-15,2025-10-20,2025-10-25,2025-04-15,2025-04-20,2025-04-25,2025-04-30,2025-05-05,2025-05-10,2025-05-15,2025-05-20,2025-05-25,2025-05-30`
+- `0-validate-gate`: `gate --darkeco-key reference/darkeco/2025-daily.csv --on-pass-backfill 1-fall2026:2026-08-01:2026-11-15 --on-pass-backfill 2-spring2026:2026-03-01:2026-06-15`
 
 On FAIL, nothing is queued, and the backfill server turns itself off when the queue is empty. The tolerance is: log r ≥ 0.93, median ratio of ours to theirs within 0.9–1.15, and mean direction difference ≤ 15°.
 

@@ -81,7 +81,11 @@ def test_gate_fail_queues_nothing_and_says_why(live_env):
     assert "FAIL" in sent[0][0] and "1.5" in sent[0][1]
 
 
-def test_cli_parses_gate():
-    a = parse_args(["gate", "--darkeco-key", "reference/darkeco/2025-daily.csv",
-                    "--on-pass", "1-fall2026=backfill --from 2026-08-01 --to 2026-11-15"])
-    assert a.on_pass == {"1-fall2026": "backfill --from 2026-08-01 --to 2026-11-15"}
+def test_cli_parses_gate_without_spaces_in_any_argument():
+    # The server runs a job as `run-worker.sh ... $(cat jobfile)`: plain word splitting, no quotes,
+    # so every argument of a queued command must be free of spaces.
+    job = ("gate --darkeco-key reference/darkeco/2025-daily.csv "
+           "--on-pass-backfill 1-fall2026:2026-08-01:2026-11-15 --on-pass-backfill 2-spring2026:2026-03-01:2026-06-15")
+    a = parse_args(job.split())
+    assert a.on_pass == {"1-fall2026": "backfill --from 2026-08-01 --to 2026-11-15",
+                         "2-spring2026": "backfill --from 2026-03-01 --to 2026-06-15"}
