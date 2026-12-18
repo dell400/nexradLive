@@ -120,3 +120,50 @@ def test_alert_email_subscription(t):
 
 def test_log_group_30_days(t):
     t.has_resource_properties("AWS::Logs::LogGroup", {"LogGroupName": "/nexrad/worker", "RetentionInDays": 30})
+
+
+def _asgs(t):
+    return {a["Properties"].get("AutoScalingGroupName", "live"): a for a in
+            t.find_resources("AWS::AutoScaling::AutoScalingGroup").values()}
+
+
+def _user_data_text(t, size: str) -> str:
+    for lt in t.find_resources("AWS::EC2::LaunchTemplate").values():
+        data = lt["Properties"]["LaunchTemplateData"]
+        if data["InstanceType"] == f"m7a.{size}":
+            return json.dumps(data["UserData"])
+    raise AssertionError(f"no m7a.{size} launch template")
+
+
+def test_backfill_server_is_separate_16_core_and_off_by_default(t):
+    asgs = _asgs(t)
+    assert set(asgs) == {"live", "nexrad-backfill"}
+    b = asgs["nexrad-backfill"]["Properties"]
+    assert (b["MinSize"], b["MaxSize"]) == ("0", "1") and "DesiredCapacity" not in b   # deploys never start it
+    assert [o["InstanceType"] for o in b["MixedInstancesPolicy"]["LaunchTemplate"]["Overrides"]] == \
+        ["m7a.4xlarge", "r7a.4xlarge"]
+    assert [o["InstanceType"] for o in asgs["live"]["Properties"]["MixedInstancesPolicy"]["LaunchTemplate"]["Overrides"]] == \
+        ["m7a.xlarge", "r7a.xlarge"]
+
+
+def test_each_server_knows_its_role_and_size(t):
+    live, back = _user_data_text(t, "xlarge"), _user_data_text(t, "4xlarge")
+    assert "NEXRAD_ROLE=live" in live and "NEXRAD_ROLE=backfill" in back
+    assert "BACKFILL_WORKERS=16" in back and "VOL2BIRD_SLOTS=20" in back
+    assert "ALERT_TOPIC_ARN" in back and "BACKFILL_ASG=nexrad-backfill" in back
+
+
+def test_backfill_server_can_stop_itself_and_send_email(t):
+    pol = json.dumps(t.find_resources("AWS::IAM::Policy"))
+    assert "autoscaling:SetDesiredCapacity" in pol and "autoScalingGroupName/nexrad-backfill" in pol
+    assert "sns:Publish" in pol
+
+
+def test_github_ops_can_queue_jobs_start_backfill_and_read_status(t):
+    gh = [p for p in t.find_resources("AWS::IAM::Policy").values()
+          if "GithubRole" in json.dumps(p["Properties"]["Roles"])]
+    pol = json.dumps(gh)
+    for action in ("s3:PutObject", "s3:DeleteObject", "logs:FilterLogEvents", "autoscaling:SetDesiredCapacity",
+                   "autoscaling:DescribeAutoScalingGroups"):
+        assert action in pol, action
+    assert "jobs/*" in pol and "v=1/validation/*" in pol
