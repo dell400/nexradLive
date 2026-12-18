@@ -123,11 +123,20 @@ rm /etc/systemd/system/nexrad-live.service.d/test.conf && systemctl daemon-reloa
 aws s3 rm --recursive --profile nexrad "s3://$B/v=test/"
 ```
 
-| Try | Scan landed | Nightly file updated | Minutes |
-|---|---|---|---|
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
+Results from 2026-12-17, on a spot m6i.xlarge with 3 workers (UTC times; "landed" is the scan's `LastModified` in the public bucket):
+
+| Try | Scan | Landed | Nightly file updated | Minutes |
+|---|---|---|---|---|
+| 1 | KBOX 23:40:07 | 23:48:25 | 23:52:27 | 4.0 |
+| 2 | KOKX 23:43:50 | 23:52:20 | 23:57:28 | 5.1 |
+| 3 | KBOX 23:48:32 | 23:57:04 | 23:57:25 | 0.3 |
+| 4 | KOKX 23:52:27 | 00:00:58 | 00:02:28 | 1.5 |
+| 5 | KBOX 23:57:13 | 00:05:31 | 00:07:24 | 1.9 |
+| 6 | KOKX 00:01:06 | 00:09:37 | 00:12:25 | 2.8 |
+
+All six were well under the 15-minute target, with 0 failures. Latency is at most one 5-minute cycle plus processing time. Scans themselves land in the public bucket about 8 minutes after the radar starts them, which is outside our control.
+
+The first four cycles cleared a 270-scan catch-up backlog, newest first, at 55–76 scans per cycle. Each cycle stopped at its 4-minute budget, and the leftovers carried over as designed. That works out to about 10 s per scan per worker on this server, including download and upload, against 4.3 s on Dale's M4. Section 7's bench gives the number to plan the backfill with.
 
 ## 7. Time the real server
 
@@ -165,7 +174,7 @@ echo "--from 2025-04-15 --to 2025-05-30 --stations $S" | aws s3 cp - "s3://$B/jo
 These ranges cover every night in between, not just the 20 sample nights. That's about 920 station-nights, roughly 78k scans, about 1 day on the server. The extra nights do no harm and are reused later. When both job files are gone from the queue, run this on your Mac:
 
 ```bash
-python -m pip install -e worker >/dev/null
+uv pip install -q -e "worker[local]"
 curl -L -o /tmp/daily.tar.bz2 "https://zenodo.org/records/18433334/files/daily.tar.bz2?download=1"
 mkdir -p /tmp/darkeco && tar -xjf /tmp/daily.tar.bz2 -C /tmp/darkeco daily/2025-daily.csv
 NEXRAD_BUCKET=$B AWS_PROFILE=nexrad worker validate --darkeco /tmp/darkeco --out validation
