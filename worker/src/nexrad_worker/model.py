@@ -8,6 +8,10 @@ PUBLIC_BUCKET = "unidata-nexrad-level2"
 VERSION = "v=1"
 LAYER_KM = 0.2          # vol2bird default layer thickness, 200 m
 BIRD_RCS_CM2 = 11.0     # vol2bird default bird radar cross-section
+# vol2bird's vertically integrated reflectivity runs ~1.35x Dark Ecology's for the same scans
+# (a stable difference between the two profile algorithms; see docs/calibration.md). Scaling by
+# this puts our reflectivity on Dark Ecology's 1995-2025 scale. Raw profiles stay unscaled.
+DARKECO_SCALE = 0.74
 
 
 @dataclass(frozen=True)

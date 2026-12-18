@@ -10,7 +10,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
-from .model import BIRD_RCS_CM2, LAYER_KM, ScanSummary, Station
+from .model import BIRD_RCS_CM2, DARKECO_SCALE, LAYER_KM, ScanSummary, Station
 from .timeutil import season_of
 
 NAN = float("nan")
@@ -37,7 +37,7 @@ def summarize_scan(profile: pd.DataFrame, scan_time: datetime) -> ScanSummary:
     if np.isnan(eta).all():
         reflectivity = NAN
     else:
-        reflectivity = float(np.nansum(eta) * LAYER_KM)
+        reflectivity = float(np.nansum(eta) * LAYER_KM * DARKECO_SCALE)
 
     gap = profile["gap"].astype(bool).to_numpy()
     u = profile["u"].to_numpy(dtype=float)

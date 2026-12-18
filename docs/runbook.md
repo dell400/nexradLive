@@ -201,6 +201,8 @@ The two job commands, exactly as queued:
 
 On FAIL, nothing is queued, and the backfill server turns itself off when the queue is empty. The tolerance is: log r ≥ 0.93, median ratio of ours to theirs within 0.9–1.15, and mean direction difference ≤ 15°.
 
+Reflectivity is scaled by `DARKECO_SCALE` (0.74) onto Dark Ecology's scale. The gate reads Dark Ecology's direction from their `u` and `v`, because their `direction` column is wrong on northward nights. See [calibration.md](calibration.md).
+
 To change vol2bird settings, edit `worker/src/nexrad_worker/r/run_vol2bird.R`, bump `VERSION` in `model.py` to `v=2`, merge, then queue both jobs again. Changes that only touch aggregation (`aggregate.py`) don't need a new version: re-running `0-val` re-aggregates every night from the stored profiles without re-running vol2bird.
 
 The validation can still be run by hand from a Mac with `NEXRAD_BUCKET=$B AWS_PROFILE=nexrad worker validate --darkeco <dir with 2025-daily.csv> --out validation`. Install the worker first with `uv pip install -q -e "worker[local]"`.

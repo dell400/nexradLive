@@ -39,3 +39,15 @@ def test_export_drops_out_of_season_rows():
     df = pd.DataFrame([{**base, "date": "2025-10-01", "season": "fall"},
                        {**base, "date": "2025-12-01", "season": None}])
     assert list(to_peregrine(df)["date"]) == ["2025-10-01"]
+
+
+def test_s3_clients_have_room_for_a_16_core_backfill():
+    # 16 workers on the backfill server each hold a connection to both buckets;
+    # botocore's default pool of 10 discards connections and logs a warning per scan.
+    from nexrad_worker.context import make_context
+    from nexrad_worker.scans import public_s3
+    assert public_s3().meta.config.max_pool_connections >= 32
+    import os
+    os.environ.setdefault("NEXRAD_BUCKET", "b")
+    ctx = make_context(create_scratch=False)
+    assert ctx.store.s3.meta.config.max_pool_connections >= 32
