@@ -106,7 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         LiveLoop(ctx, workers=a.workers, ignore_season=a.ignore_season).run_forever()
     elif a.cmd == "backfill":
         from .backfill import run_backfill
-        print(json.dumps(run_backfill(ctx, a.start, a.end, a.stations, dates=a.dates)))
+        from .export import Exporter
+        print(json.dumps(run_backfill(ctx, a.start, a.end, a.stations, dates=a.dates,
+                                      export=Exporter(ctx.store).refresh)))
     elif a.cmd == "bench":
         from .backfill import bench
         print(json.dumps(bench(ctx, a.station.upper(), a.night, a.workers)))
