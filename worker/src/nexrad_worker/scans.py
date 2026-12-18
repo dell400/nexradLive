@@ -14,9 +14,12 @@ from .timeutil import night_window
 _KEY = re.compile(r"^\d{4}/\d{2}/\d{2}/(?P<site>[A-Z0-9]{4})/(?P=site)(?P<ts>\d{8}_\d{6})_V06$")
 
 
+POOL = 64  # room for every worker on the 16-core backfill server (botocore default: 10)
+
+
 def public_s3():
     """Anonymous client; the bucket only answers in us-east-1."""
-    return boto3.client("s3", region_name="us-east-1", config=Config(signature_version=UNSIGNED))
+    return boto3.client("s3", region_name="us-east-1", config=Config(signature_version=UNSIGNED, max_pool_connections=POOL))
 
 
 def parse_key(key: str) -> ScanRef | None:

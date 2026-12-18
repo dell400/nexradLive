@@ -7,9 +7,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
 
 from .model import Station
-from .scans import public_s3
+from .scans import POOL, public_s3
 from .stations import load_stations
 from .store import Store
 from .vol2bird import run_vol2bird
@@ -30,7 +31,7 @@ def make_context(version: str | None = None, create_scratch: bool = True) -> Con
     """NEXRAD_VERSION isolates test runs (e.g. v=test) from the real v=1 outputs."""
     bucket = os.environ["NEXRAD_BUCKET"]
     version = version or os.environ.get("NEXRAD_VERSION", "v=1")
-    ours = boto3.client("s3", region_name="us-east-1")
+    ours = boto3.client("s3", region_name="us-east-1", config=Config(max_pool_connections=POOL))
     scratch = Path(os.environ.get("SCRATCH_DIR", "/scratch"))
     if create_scratch:
         scratch.mkdir(parents=True, exist_ok=True)
