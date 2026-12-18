@@ -148,55 +148,65 @@ docker run --rm --env-file /etc/nexrad.env -e VOL2BIRD_SLOT_DIR=/state/slots -v 
   bench --station KOKX --night 2025-10-01 --workers 4
 ```
 
-Record `s_per_scan_per_worker` and `projected_backfill_days`. On Dale's M4 the same night took 92 s with 4 workers, about 4.3 s per scan per worker.
+Results from 2026-12-17/18 (KOKX 2025-10-01, 85 scans, 0 failures):
 
-## Backfill jobs
+| Server | Physical cores | Night | Scans/hour (4 workers) | s/scan/worker |
+|---|---|---|---|---|
+| m6i.xlarge (Intel) | 2 (hyperthreaded) | 365 s | 838 | 17.2 |
+| m7a.xlarge (AMD) | 4 | 225 s | 1,358 | 10.6 |
+| Dale's M4 | — | 92 s | — | 4.3 |
 
-Backfills are queued as small files in S3, one per job, holding the `worker backfill` arguments. Every 5 minutes the server starts the first queued job (in name order) if none is running. It runs one job at a time and deletes each job file when the job finishes cleanly. Jobs survive spot interruptions: a replacement instance picks the queue up again and the S3 ledger skips finished scans.
+One scan alone on the m7a takes about 10.4 s: about 0.2 s to download, 0.7 s for R to start, about 7.1 s for vol2bird, and 2.6 s for MistNet. Workers don't slow each other down, so throughput grows with core count. The 2026 backfill is about 7,700 core-hours whichever server runs it, roughly $165–180 at spot prices. That's why it runs on its own 16-core server (about 20 days) while the live server stays at 4 cores.
 
-- Queue a job: `echo "<args>" | aws s3 cp - "s3://$B/jobs/backfill/<name>" --profile nexrad`. Names use lowercase letters, digits and `-`.
-- See what's left: `aws s3 ls "s3://$B/jobs/backfill/" --profile nexrad`.
-- Cancel a job: delete its file, then stop it on the server with `systemctl stop nexrad-backfill@<name>`.
+## Backfill jobs and the backfill server
 
-## 8. Validation (gate before 2026)
+Backfills and the validation gate run as **jobs** on a separate **backfill server**: an `m7a.4xlarge` spot instance in the Auto Scaling group `nexrad-backfill`, which is normally at 0.
 
-Queue the 2025 validation set (10 stations × 20 nights), fall first:
+- A job is a small file at `s3://$B/jobs/backfill/<name>` holding a whole `worker` command, such as `backfill --from 2026-08-01 --to 2026-11-15`.
+- Every 5 minutes, the backfill server starts the first queued job (in name order) if none is running. It runs one job at a time.
+- A job that finishes cleanly is deleted from the queue and you get an email. A job that keeps failing emails you once, on its 3rd failure, and keeps retrying every 2 minutes.
+- When the queue is empty, the backfill server emails you and **turns itself off** (sets its group to 0).
+- Jobs survive spot interruptions: a replacement server picks up the queue, and the S3 ledger skips finished scans.
 
-```bash
-S=KOKX,KBOX,KDOX,KMHX,KJAX,KLOT,KFWS,KMPX,KFTG,KMUX
-echo "--from 2025-09-10 --to 2025-10-25 --stations $S" | aws s3 cp - "s3://$B/jobs/backfill/0-val-fall" --profile nexrad
-```
-
-```bash
-echo "--from 2025-04-15 --to 2025-05-30 --stations $S" | aws s3 cp - "s3://$B/jobs/backfill/0-val-spring" --profile nexrad
-```
-
-These ranges cover every night in between, not just the 20 sample nights. That's about 920 station-nights, roughly 78k scans, about 1 day on the server. The extra nights do no harm and are reused later. When both job files are gone from the queue, run this on your Mac:
+The easiest control needs no AWS sign-in: the GitHub **ops** workflow, run as GitHub Actions with the deploy role.
 
 ```bash
-uv pip install -q -e "worker[local]"
-curl -L -o /tmp/daily.tar.bz2 "https://zenodo.org/records/18433334/files/daily.tar.bz2?download=1"
-mkdir -p /tmp/darkeco && tar -xjf /tmp/daily.tar.bz2 -C /tmp/darkeco daily/2025-daily.csv
-NEXRAD_BUCKET=$B AWS_PROFILE=nexrad worker validate --darkeco /tmp/darkeco --out validation
+gh workflow run ops.yml --repo dell400/nexradLive -f action=status && sleep 5 && gh run watch --repo dell400/nexradLive
 ```
 
-Commit `validation/`. **Do not start 2026 until Dale approves the report.** If it fails, adjust vol2bird settings in `worker/src/nexrad_worker/r/run_vol2bird.R`, bump `VERSION` to `v=2` in `model.py`, and rerun this step.
+`action` is one of the following:
+- `status`: servers, queue, nightly rows written per month, the last 2 hours of backfill log, and the latest validation report.
+- `queue` with `name` and `command`.
+- `unqueue` with `name`.
+- `start`: brings the backfill server up.
 
-Early signal: the one full night checked locally (KOKX 2025-10-01) gave reflectivity_hours of 2930 vs Dark Ecology's 2430 (ratio 1.21). Direction was within 3.5° and speed within 0.4 m/s.
+With an AWS sign-in, the same things look like this:
+- Queue a job: `printf '%s' "<command>" | aws s3 cp - "s3://$B/jobs/backfill/<name>" --profile nexrad`.
+- Start the server: `aws autoscaling set-desired-capacity --auto-scaling-group-name nexrad-backfill --desired-capacity 1 --profile nexrad`.
+
+## 8. Validation gate (before 2026)
+
+Validation runs as two queued jobs on the backfill server:
+1. `0-val` backfills the 20 validation nights for the 10 validation stations (200 station-nights, about 17k scans, roughly 3 hours).
+2. `0-validate-gate` runs `worker gate`, which does the following:
+   - Compares our nightly output with Dark Ecology's 2025 night rows. Their CSV is copied to `s3://$B/reference/darkeco/2025-daily.csv`.
+   - Saves the report to `s3://$B/v=1/validation/<timestamp>/` and `.../latest/`.
+   - Emails the result.
+   - **On PASS only**, queues `1-fall2026` and `2-spring2026`, so the 2026 backfill starts by itself.
+
+On FAIL, nothing is queued, and the backfill server turns itself off when the queue is empty. The tolerance is: log r ≥ 0.93, median ratio of ours to theirs within 0.9–1.15, and mean direction difference ≤ 15°.
+
+To change vol2bird settings, edit `worker/src/nexrad_worker/r/run_vol2bird.R`, bump `VERSION` in `model.py` to `v=2`, merge, then queue both jobs again. Changes that only touch aggregation (`aggregate.py`) don't need a new version: re-running `0-val` re-aggregates every night from the stored profiles without re-running vol2bird.
+
+The validation can still be run by hand from a Mac with `NEXRAD_BUCKET=$B AWS_PROFILE=nexrad worker validate --darkeco <dir with 2025-daily.csv> --out validation`. Install the worker first with `uv pip install -q -e "worker[local]"`.
 
 ## 9. 2026 backfill
 
-Queue both seasons at once; fall runs first because of the name order:
+The gate queues these when validation passes. To queue them by hand, use the ops workflow with `queue`:
+- `1-fall2026`: `backfill --from 2026-08-01 --to 2026-11-15`
+- `2-spring2026`: `backfill --from 2026-03-01 --to 2026-06-15`
 
-```bash
-echo "--from 2026-08-01 --to 2026-11-15" | aws s3 cp - "s3://$B/jobs/backfill/1-fall2026" --profile nexrad
-```
-
-```bash
-echo "--from 2026-03-01 --to 2026-06-15" | aws s3 cp - "s3://$B/jobs/backfill/2-spring2026" --profile nexrad
-```
-
-Progress: `aws logs tail /nexrad/worker --log-stream-names backfill-1-fall2026 --follow --profile nexrad`. After 24 hours, compare the number of station-nights done with the bench projection. A backfill still running on Mar 1 keeps going at low priority beside the live loop.
+Then run `start`. Fall runs first because of the name order. For progress, run `status`: it shows the nightly rows per month and the last 2 hours of backfill log. The full log is in CloudWatch `/nexrad/worker`, stream `backfill-1-fall2026`.
 
 ## 10. Peregrine
 
@@ -204,7 +214,9 @@ Point Peregrine's S3 integration at the `ExportUri` output (`.../v=1/exports/per
 
 ## Between seasons
 
-The Auto Scaling group scales to 0 at noon Eastern on Jun 16 and Nov 16 and back to 1 on Mar 1 and Aug 1. Alarm actions switch off and on with it. To stop the server early, once the backfill queue is empty and it's off-season:
+The live server's Auto Scaling group scales to 0 at noon Eastern on Jun 16 and Nov 16, and back to 1 on Mar 1 and Aug 1. Alarm actions switch off and on with it.
+
+**Winter 2026–27:** the live server was parked early, on Dec 18, with alarm actions off. The Mar 1 schedule brings both back. A `cdk deploy` resets the live group to 1 and starts the server. If that happens off-season, park it again:
 
 ```bash
 aws autoscaling update-auto-scaling-group --profile nexrad --auto-scaling-group-name <AutoScalingGroupName> \
@@ -216,8 +228,8 @@ aws cloudwatch disable-alarm-actions --profile nexrad \
   --alarm-names nexrad-heartbeat-missing nexrad-stalled nexrad-export-too-large
 ```
 
-A later `cdk deploy` sets the group back to 1 and starts the server, so scale it down again afterwards if it's still off-season.
+A deploy never starts the backfill server: its group has no desired capacity in the template.
 
 ## Tearing down
 
-The bucket and ECR repo are retained. `cdk destroy` removes the Auto Scaling group and its instance.
+The bucket and ECR repo are retained. `cdk destroy` removes both Auto Scaling groups and their instances.
