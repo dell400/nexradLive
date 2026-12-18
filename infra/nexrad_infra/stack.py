@@ -19,7 +19,9 @@ from constructs import Construct
 
 HOST_DIR = Path(__file__).resolve().parent / "host"
 EXPORT_PREFIX = "v=1/exports/peregrine/"
-INSTANCE_TYPES = ["m7i.xlarge", "m6i.xlarge", "m7a.xlarge"]  # 4 vCPU / 16 GiB x86; spot picks the cheapest
+# 4 physical cores each (AMD 7th gen has no SMT). vol2bird is CPU-bound: an Intel xlarge is only 2 cores
+# with hyperthreading and benched at 838 scans/h with 4 workers. r7a is the same CPUs with more memory.
+INSTANCE_TYPES = ["m7a.xlarge", "r7a.xlarge"]
 HOST_SUFFIXES = (".service", ".timer", ".sh")
 NAME_TAG = "nexrad-worker"
 TZ = "America/New_York"

@@ -27,8 +27,10 @@ def test_one_spot_instance_via_asg_not_a_bare_instance(t):
         "MixedInstancesPolicy": Match.object_like({
             "InstancesDistribution": Match.object_like({
                 "OnDemandPercentageAboveBaseCapacity": 0, "SpotAllocationStrategy": "price-capacity-optimized"}),
+            # AMD 7th gen only: 1 physical core per vCPU. Intel/older AMD xlarge = 2 hyperthreaded cores,
+            # which measured 17 s/scan/worker vs the 4 workers' needs (runbook section 7).
             "LaunchTemplate": Match.object_like({"Overrides": [
-                {"InstanceType": "m7i.xlarge"}, {"InstanceType": "m6i.xlarge"}, {"InstanceType": "m7a.xlarge"}]})})})
+                {"InstanceType": "m7a.xlarge"}, {"InstanceType": "r7a.xlarge"}]})})})
     asg = next(iter(t.find_resources("AWS::AutoScaling::AutoScalingGroup").values()))
     assert asg["UpdatePolicy"]["AutoScalingRollingUpdate"]["MaxBatchSize"] == 1
     lt = next(iter(t.find_resources("AWS::EC2::LaunchTemplate").values()))["Properties"]["LaunchTemplateData"]
