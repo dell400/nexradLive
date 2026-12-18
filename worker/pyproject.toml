@@ -18,6 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "moto[s3,cloudwatch]>=5"]
+# Running commands on a Mac with an `aws login` profile needs the CRT credential provider.
+local = ["botocore[crt]"]
 
 [project.scripts]
 worker = "nexrad_worker.cli:main"
