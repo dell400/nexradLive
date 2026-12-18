@@ -52,3 +52,17 @@ Reflectivity values are `reflectivity_hours` (cm²/km² · h). Across the 9 nigh
 The constant was estimated on 9 station-nights. Those 9 are also in the gate's set of 200 (10 stations × 20 nights), so the gate's median ratio is about 95% out-of-sample. The gate's other two checks can't be affected by a constant factor:
 - log correlation ≥ 0.93
 - direction error ≤ 15°
+
+## Gate result (2026-12-18)
+
+The full gate (10 stations × 20 nights from 2025, reflectivity re-aggregated with the 0.74 scale) **passed**:
+
+| Scope | n | r (log) | Median ratio | Mean Δ direction |
+|---|---|---|---|---|
+| All | 199 | 0.981 | 0.994 | 4.4° |
+
+The tolerance applies to the pooled set. Per station, every r is ≥ 0.93 and every direction is within 13°, but two stations sit outside the ratio band on their own:
+- KFTG (Denver): 1.39
+- KFWS (Dallas–Fort Worth): 0.82
+
+That spread is what one national constant leaves behind. Per-radar differences between vol2bird and Dark Ecology's processing (calibration, beam blockage, clutter masks) aren't modeled. Compare stations by their own night-to-night pattern, not by absolute level across stations, as with any "relative intensity" product.
